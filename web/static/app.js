@@ -80,8 +80,8 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     function renderAnalytics(data) {
-        document.getElementById("analytics-title").textContent = data.short_code;
-        document.getElementById("analytics-original-url").textContent = data.original_url;
+        document.getElementById("analytics-title").textContent = data.link.short_code;
+        document.getElementById("analytics-original-url").textContent = data.link.original_url;
         document.getElementById("total-clicks").textContent = data.total_clicks;
 
         fillTable("daily-table", "daily-empty", data.daily, (row) => [row.date, row.count]);

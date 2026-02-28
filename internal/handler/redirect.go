@@ -7,7 +7,7 @@ import (
 
 	"github.com/stpnv0/Shortener/internal/domain"
 	"github.com/wb-go/wbf/ginext"
-	"github.com/wb-go/wbf/zlog"
+	"github.com/wb-go/wbf/logger"
 )
 
 type LinkRedirector interface {
@@ -21,12 +21,14 @@ type ClickRecorder interface {
 type RedirectHandler struct {
 	redirector LinkRedirector
 	recorder   ClickRecorder
+	log        logger.Logger
 }
 
-func NewRedirectHandler(redirector LinkRedirector, recorder ClickRecorder) *RedirectHandler {
+func NewRedirectHandler(redirector LinkRedirector, recorder ClickRecorder, log logger.Logger) *RedirectHandler {
 	return &RedirectHandler{
 		redirector: redirector,
 		recorder:   recorder,
+		log:        log,
 	}
 }
 
@@ -38,16 +40,26 @@ func (h *RedirectHandler) Redirect(c *ginext.Context) {
 		return
 	}
 
-	zlog.Logger.Debug().Str("short_code", shortCode).Str("ip", c.ClientIP()).Msg("redirect request received")
+	ctx := c.Request.Context()
 
-	link, err := h.redirector.ResolveLink(c.Request.Context(), shortCode)
+	h.log.LogAttrs(ctx, logger.DebugLevel, "redirect request received",
+		logger.String("short_code", shortCode),
+		logger.String("ip", c.ClientIP()),
+	)
+
+	link, err := h.redirector.ResolveLink(ctx, shortCode)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
-			zlog.Logger.Info().Str("short_code", shortCode).Msg("link not found")
+			h.log.LogAttrs(ctx, logger.InfoLevel, "link not found",
+				logger.String("short_code", shortCode),
+			)
 			c.JSON(http.StatusNotFound, ginext.H{"error": "short link not found"})
 			return
 		}
-		zlog.Logger.Error().Err(err).Str("short_code", shortCode).Msg("failed to resolve link")
+		h.log.LogAttrs(ctx, logger.ErrorLevel, "failed to resolve link",
+			logger.String("error", err.Error()),
+			logger.String("short_code", shortCode),
+		)
 		c.JSON(http.StatusInternalServerError, ginext.H{"error": "internal server error"})
 		return
 	}

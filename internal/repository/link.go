@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"time"
 
 	"github.com/lib/pq"
 	"github.com/stpnv0/Shortener/internal/domain"
@@ -19,14 +18,10 @@ type LinkRepository struct {
 	strategy retry.Strategy
 }
 
-func NewLinkRepository(db *dbpg.DB) *LinkRepository {
+func NewLinkRepository(db *dbpg.DB, strategy retry.Strategy) *LinkRepository {
 	return &LinkRepository{
-		db: db,
-		strategy: retry.Strategy{
-			Attempts: 3,
-			Delay:    500 * time.Millisecond,
-			Backoff:  2,
-		},
+		db:       db,
+		strategy: strategy,
 	}
 }
 
@@ -50,14 +45,16 @@ func (r *LinkRepository) Create(ctx context.Context, shortCode, originalURL stri
 
 func (r *LinkRepository) GetByShortCode(ctx context.Context, shortCode string) (*domain.Link, error) {
 	query := `SELECT id, short_code, original_url, is_custom, created_at
-			  FROM links 
+			  FROM links
 			  WHERE short_code=$1`
 
-	row := r.db.QueryRowContext(ctx, query, shortCode)
+	row, err := r.db.QueryRowWithRetry(ctx, r.strategy, query, shortCode)
+	if err != nil {
+		return nil, err
+	}
 
 	var l domain.Link
-	err := row.Scan(&l.ID, &l.ShortCode, &l.OriginalURL, &l.IsCustom, &l.CreatedAt)
-	if err != nil {
+	if err = row.Scan(&l.ID, &l.ShortCode, &l.OriginalURL, &l.IsCustom, &l.CreatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrNotFound
 		}

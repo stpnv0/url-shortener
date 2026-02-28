@@ -8,22 +8,23 @@ import (
 	"github.com/stpnv0/Shortener/internal/domain"
 	"github.com/stpnv0/Shortener/internal/handler/dto"
 	"github.com/wb-go/wbf/ginext"
-	"github.com/wb-go/wbf/zlog"
+	"github.com/wb-go/wbf/logger"
 )
 
 type LinkShortener interface {
-	CreateLink(ctx context.Context, originalURL, customAlias string) (string, error)
+	CreateLink(ctx context.Context, originalURL, customAlias string) (shortURL, shortCode string, err error)
 }
 
 type LinkHandler struct {
 	shortener LinkShortener
+	log       logger.Logger
 }
 
-func NewLinkHandler(shortener LinkShortener) *LinkHandler {
-	return &LinkHandler{shortener: shortener}
+func NewLinkHandler(shortener LinkShortener, log logger.Logger) *LinkHandler {
+	return &LinkHandler{shortener: shortener, log: log}
 }
 
-// Shorten - POST /api/shorten — creating a new short link
+// Shorten - POST /shorten — creating a new short link
 func (h *LinkHandler) Shorten(c *ginext.Context) {
 	var req dto.ShortenRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -33,7 +34,7 @@ func (h *LinkHandler) Shorten(c *ginext.Context) {
 		return
 	}
 
-	shortUrl, err := h.shortener.CreateLink(c.Request.Context(), req.URL, req.CustomAlias)
+	shortURL, shortCode, err := h.shortener.CreateLink(c.Request.Context(), req.URL, req.CustomAlias)
 	if err != nil {
 		switch {
 		case errors.Is(err, domain.ErrInvalidURL):
@@ -45,11 +46,13 @@ func (h *LinkHandler) Shorten(c *ginext.Context) {
 		case errors.Is(err, domain.ErrFailedGenerate):
 			c.JSON(http.StatusInternalServerError, ginext.H{"error": "failed to generate short URL, try again"})
 		default:
-			zlog.Logger.Error().Err(err).Msg("failed to create link")
+			h.log.LogAttrs(c.Request.Context(), logger.ErrorLevel, "failed to create link",
+				logger.String("error", err.Error()),
+			)
 			c.JSON(http.StatusInternalServerError, ginext.H{"error": "internal server error"})
 		}
 		return
 	}
 
-	c.JSON(http.StatusCreated, dto.ShortenResponse{ShortURL: shortUrl})
+	c.JSON(http.StatusCreated, dto.ShortenResponse{ShortURL: shortURL, ShortCode: shortCode})
 }

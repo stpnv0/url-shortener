@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wb-go/wbf/zlog"
+	"github.com/wb-go/wbf/logger"
 )
 
 // ClickSaver — синхронная запись клика (реализуется AnalyticsService)
@@ -21,18 +21,21 @@ type clickEvent struct {
 
 type ClickWorker struct {
 	saver ClickSaver
+	log   logger.Logger
 	ch    chan clickEvent
 	wg    sync.WaitGroup
+	once  sync.Once
 
 	stopCtx context.Context
 	stopFn  context.CancelFunc
 }
 
-func NewClickWorker(saver ClickSaver, bufferSize, workers int) *ClickWorker {
+func NewClickWorker(saver ClickSaver, bufferSize, workers int, log logger.Logger) *ClickWorker {
 	stopCtx, stopFn := context.WithCancel(context.Background())
 
 	w := &ClickWorker{
 		saver:   saver,
+		log:     log,
 		ch:      make(chan clickEvent, bufferSize),
 		stopCtx: stopCtx,
 		stopFn:  stopFn,
@@ -43,10 +46,10 @@ func NewClickWorker(saver ClickSaver, bufferSize, workers int) *ClickWorker {
 		go w.process()
 	}
 
-	zlog.Logger.Info().
-		Int("workers", workers).
-		Int("buffer", bufferSize).
-		Msg("click worker pool started")
+	log.LogAttrs(context.Background(), logger.InfoLevel, "click worker pool started",
+		logger.Int("workers", workers),
+		logger.Int("buffer", bufferSize),
+	)
 
 	return w
 }
@@ -57,23 +60,23 @@ func (w *ClickWorker) process() {
 	for e := range w.ch {
 		select {
 		case <-w.stopCtx.Done():
-			zlog.Logger.Warn().Msg("worker interrupted by shutdown timeout")
+			w.log.Warn("worker interrupted by shutdown timeout")
 			return
 		default:
 		}
 		ctx, cancel := context.WithTimeout(w.stopCtx, 5*time.Second)
 
 		if err := w.saver.RecordClick(ctx, e.linkID, e.userAgent, e.ipAddress); err != nil {
-			zlog.Logger.Error().Err(err).
-				Int("link_id", e.linkID).
-				Msg("failed to record click")
+			w.log.LogAttrs(ctx, logger.ErrorLevel, "failed to record click",
+				logger.String("error", err.Error()),
+				logger.Int("link_id", e.linkID),
+			)
 		}
 		cancel()
 	}
 }
 
 func (w *ClickWorker) RecordAsync(linkID int, userAgent, ipAddress string) {
-	//TODO: отбрасывать сообщения с логом /ждать с таймаутом/ блокироваться на записи?
 	select {
 	case w.ch <- clickEvent{
 		linkID:    linkID,
@@ -81,28 +84,35 @@ func (w *ClickWorker) RecordAsync(linkID int, userAgent, ipAddress string) {
 		ipAddress: ipAddress,
 	}:
 	default:
-		zlog.Logger.Warn().Int("link_id", linkID).Msg("click buffer full, event dropped")
+		w.log.LogAttrs(context.Background(), logger.WarnLevel, "click buffer full, event dropped",
+			logger.Int("link_id", linkID),
+		)
 	}
 }
 
 func (w *ClickWorker) Shutdown(ctx context.Context) {
-	zlog.Logger.Info().Msg("shutting down click workers, draining buffer...")
-	close(w.ch)
+	w.once.Do(func() {
+		w.log.Info("shutting down click workers, draining buffer...")
+		close(w.ch)
 
-	done := make(chan struct{})
-	go func() {
-		w.wg.Wait()
-		close(done)
-	}()
+		done := make(chan struct{})
+		go func() {
+			w.wg.Wait()
+			close(done)
+		}()
 
-	select {
-	case <-done:
-		zlog.Logger.Info().Msg("click workers stopped, all events drained")
-	case <-ctx.Done():
-		remaining := len(w.ch)
-		zlog.Logger.Warn().Int("events_lost", remaining).Msg("shutdown timeout reached, cancelling remaining workers")
-		w.stopFn()
-		<-done
-		zlog.Logger.Info().Msg("click workers force-stopped")
-	}
+		select {
+		case <-done:
+			w.log.Info("click workers stopped, all events drained")
+		case <-ctx.Done():
+			remaining := len(w.ch)
+			w.log.LogAttrs(ctx, logger.WarnLevel,
+				"shutdown timeout reached, cancelling remaining workers",
+				logger.Int("events_lost", remaining),
+			)
+			w.stopFn()
+			<-done
+			w.log.Info("click workers force-stopped")
+		}
+	})
 }

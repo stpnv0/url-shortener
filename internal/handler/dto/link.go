@@ -8,5 +8,6 @@ type ShortenRequest struct {
 
 // ShortenResponse — POST /api/shorten.
 type ShortenResponse struct {
-	ShortURL string `json:"short_url"`
+	ShortURL  string `json:"short_url"`
+	ShortCode string `json:"short_code"`
 }

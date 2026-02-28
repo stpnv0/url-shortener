@@ -17,16 +17,19 @@ type AnalyticsHandler interface {
 }
 
 func InitRouter(
+	mode string,
 	linkHandler LinkHandler,
 	redirectHandler RedirectHandler,
 	analyticsHandler AnalyticsHandler,
 ) *ginext.Engine {
-	router := ginext.New("release")
+	router := ginext.New(mode)
+	router.Use(ginext.Logger())
+	router.Use(ginext.Recovery())
 
 	router.GET("/health", func(c *ginext.Context) {
 		c.JSON(http.StatusOK, ginext.H{"status": "ok"})
 	})
-	
+
 	router.POST("/shorten", linkHandler.Shorten)
 	router.GET("/s/:short_url", redirectHandler.Redirect)
 	router.GET("/analytics/:short_url", analyticsHandler.GetAnalytics)

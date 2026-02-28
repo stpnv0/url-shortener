@@ -8,6 +8,7 @@ import (
 	"github.com/stpnv0/Shortener/internal/domain"
 	"github.com/stpnv0/Shortener/internal/handler/dto"
 	"github.com/wb-go/wbf/ginext"
+	"github.com/wb-go/wbf/logger"
 )
 
 type AnalyticsProvider interface {
@@ -16,13 +17,14 @@ type AnalyticsProvider interface {
 
 type AnalyticsHandler struct {
 	provider AnalyticsProvider
+	log      logger.Logger
 }
 
-func NewAnalyticsHandler(provider AnalyticsProvider) *AnalyticsHandler {
-	return &AnalyticsHandler{provider: provider}
+func NewAnalyticsHandler(provider AnalyticsProvider, log logger.Logger) *AnalyticsHandler {
+	return &AnalyticsHandler{provider: provider, log: log}
 }
 
-// GetAnalytics - GET /api/analytics/:short_url — returns click statistics
+// GetAnalytics - GET /analytics/:short_url — returns click statistics
 func (h *AnalyticsHandler) GetAnalytics(c *ginext.Context) {
 	shortCode := c.Param("short_url")
 	if shortCode == "" {
@@ -36,12 +38,14 @@ func (h *AnalyticsHandler) GetAnalytics(c *ginext.Context) {
 			c.JSON(http.StatusNotFound, ginext.H{"error": "short link not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, ginext.H{"error": "internal Server Error"})
+		h.log.LogAttrs(c.Request.Context(), logger.ErrorLevel, "failed to get analytics",
+			logger.String("error", err.Error()),
+			logger.String("short_code", shortCode),
+		)
+		c.JSON(http.StatusInternalServerError, ginext.H{"error": "internal server error"})
 		return
 	}
 
-	// domain model to dto
-	// не стал использовать доменные структуры
 	response := toAnalyticsResponse(analytics)
 	c.JSON(http.StatusOK, response)
 }

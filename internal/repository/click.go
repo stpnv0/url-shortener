@@ -15,14 +15,10 @@ type ClickRepository struct {
 	strategy retry.Strategy
 }
 
-func NewClickRepository(db *dbpg.DB) *ClickRepository {
+func NewClickRepository(db *dbpg.DB, strategy retry.Strategy) *ClickRepository {
 	return &ClickRepository{
-		db: db,
-		strategy: retry.Strategy{
-			Attempts: 3,
-			Delay:    500 * time.Millisecond,
-			Backoff:  2,
-		},
+		db:       db,
+		strategy: strategy,
 	}
 }
 
