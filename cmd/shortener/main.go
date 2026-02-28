@@ -2,44 +2,40 @@ package main
 
 import (
 	"context"
+	"log"
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/stpnv0/Shortener/internal/app"
 	"github.com/stpnv0/Shortener/internal/config"
-	"github.com/wb-go/wbf/zlog"
 )
 
-const shutdownTimeout = 15 * time.Second
-
 func main() {
-	configPath := os.Getenv("CONFIG_PATH")
-	if configPath == "" {
-		configPath = "config.yaml"
-	}
-	cfg := config.MustLoad(configPath)
+	cfg := config.MustLoad()
 
 	application, err := app.New(cfg)
 	if err != nil {
-		zlog.Logger.Fatal().Err(err).Msg("failed to initialize application")
+		log.Fatalf("app init: %v", err)
 	}
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 
+	serverErr := make(chan error, 1)
 	go func() {
 		if err := application.Run(); err != nil {
-			zlog.Logger.Fatal().Err(err).Msg("http server failed")
+			serverErr <- err
 		}
 	}()
 
-	zlog.Logger.Info().Msg("application started, press Ctrl+C to stop")
+	select {
+	case <-quit:
+	case err = <-serverErr:
+		log.Printf("http server failed: %v", err)
+	}
 
-	<-quit
-
-	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
 	defer cancel()
 
 	application.Shutdown(ctx)

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
 	_ "github.com/lib/pq"
 	"github.com/pressly/goose/v3"
@@ -18,19 +17,18 @@ import (
 	"github.com/stpnv0/Shortener/internal/router"
 	"github.com/stpnv0/Shortener/internal/service"
 	"github.com/wb-go/wbf/dbpg"
-	"github.com/wb-go/wbf/zlog"
+	"github.com/wb-go/wbf/logger"
+	"github.com/wb-go/wbf/retry"
 )
 
 const (
 	clickWorkerBuffer = 10_000
 	clickWorkerCount  = 4
 	migrationsDir     = "migrations"
-	readTimeout       = 10 * time.Second
-	writeTimeout      = 15 * time.Second
-	idleTimeout       = 60 * time.Second
 )
 
 type App struct {
+	log         logger.Logger
 	httpServer  *http.Server
 	db          *dbpg.DB
 	redisCache  *cache.RedisCache
@@ -38,16 +36,29 @@ type App struct {
 }
 
 func New(cfg *config.Config) (*App, error) {
-	if err := runMigrations(cfg.Database.MasterDSN); err != nil {
+	log, err := logger.InitLogger(
+		cfg.Logger.LogEngine(),
+		"Shortener",
+		cfg.Gin.Mode,
+		logger.WithLevel(cfg.Logger.LogLevel()),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("init logger: %w", err)
+	}
+
+	dsn := cfg.Postgres.DSN()
+
+	if err = runMigrations(dsn, log); err != nil {
 		return nil, fmt.Errorf("migrations: %w", err)
 	}
 
 	db, err := dbpg.New(
-		cfg.Database.MasterDSN,
+		dsn,
 		nil,
 		&dbpg.Options{
-			MaxOpenConns: cfg.Database.MaxOpenConns,
-			MaxIdleConns: cfg.Database.MaxIdleConns,
+			MaxOpenConns:    cfg.Postgres.MaxOpenConns,
+			MaxIdleConns:    cfg.Postgres.MaxIdleConns,
+			ConnMaxLifetime: cfg.Postgres.ConnMaxLifetime,
 		},
 	)
 	if err != nil {
@@ -57,47 +68,60 @@ func New(cfg *config.Config) (*App, error) {
 		return nil, fmt.Errorf("pinging database: %w", err)
 	}
 
+	retryStrategy := retry.Strategy{
+		Attempts: cfg.Retry.Attempts,
+		Delay:    cfg.Retry.Delay,
+		Backoff:  cfg.Retry.Backoff,
+	}
+
 	redisCache := cache.NewCache(
 		cfg.Redis.Address,
 		cfg.Redis.Password,
 		cfg.Redis.DB,
 		cfg.Redis.CacheTTL,
+		retryStrategy,
 	)
 	if err = redisCache.Ping(context.Background()); err != nil {
-		zlog.Logger.Warn().Err(err).Msg("redis is unreachable — caching disabled until reconnect")
+		log.LogAttrs(context.Background(), logger.WarnLevel,
+			"redis is unreachable — caching disabled until reconnect",
+			logger.String("error", err.Error()),
+		)
 	}
 
-	linkRepo := repository.NewLinkRepository(db)
-	clickRepo := repository.NewClickRepository(db)
+	linkRepo := repository.NewLinkRepository(db, retryStrategy)
+	clickRepo := repository.NewClickRepository(db, retryStrategy)
 
-	linkSvc := service.NewLinkService(linkRepo, redisCache, cfg.Server.BaseURL)
+	linkSvc := service.NewLinkService(linkRepo, redisCache, cfg.Server.BaseURL, log)
 	analyticsSvc := service.NewAnalyticsService(clickRepo, linkSvc)
 
-	clickWorker := service.NewClickWorker(analyticsSvc, clickWorkerBuffer, clickWorkerCount)
+	clickWorker := service.NewClickWorker(analyticsSvc, clickWorkerBuffer, clickWorkerCount, log)
 
-	linkHandler := handler.NewLinkHandler(linkSvc)
-	redirectHandler := handler.NewRedirectHandler(linkSvc, clickWorker)
-	analyticsHandler := handler.NewAnalyticsHandler(analyticsSvc)
+	linkHandler := handler.NewLinkHandler(linkSvc, log)
+	redirectHandler := handler.NewRedirectHandler(linkSvc, clickWorker, log)
+	analyticsHandler := handler.NewAnalyticsHandler(analyticsSvc, log)
 
-	r := router.InitRouter(linkHandler, redirectHandler, analyticsHandler)
+	r := router.InitRouter(cfg.Gin.Mode, linkHandler, redirectHandler, analyticsHandler)
 
 	return &App{
+		log:         log,
 		db:          db,
 		redisCache:  redisCache,
 		clickWorker: clickWorker,
 		httpServer: &http.Server{
 			Addr:         ":" + cfg.Server.Port,
 			Handler:      r,
-			ReadTimeout:  readTimeout,
-			WriteTimeout: writeTimeout,
-			IdleTimeout:  idleTimeout,
+			ReadTimeout:  cfg.Server.ReadTimeout,
+			WriteTimeout: cfg.Server.WriteTimeout,
+			IdleTimeout:  cfg.Server.IdleTimeout,
 		},
 	}, nil
 }
 
 // Run запускает HTTP-сервер
 func (a *App) Run() error {
-	zlog.Logger.Info().Str("addr", a.httpServer.Addr).Msg("starting HTTP server")
+	a.log.LogAttrs(context.Background(), logger.InfoLevel, "starting HTTP server",
+		logger.String("addr", a.httpServer.Addr),
+	)
 
 	if err := a.httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("http server: %w", err)
@@ -107,41 +131,45 @@ func (a *App) Run() error {
 
 // Shutdown корректно останавливает все компоненты
 func (a *App) Shutdown(ctx context.Context) {
-	zlog.Logger.Info().Msg("shutting down application…")
+	a.log.Info("shutting down application…")
 
-	// HTTP
 	if err := a.httpServer.Shutdown(ctx); err != nil {
-		zlog.Logger.Error().Err(err).Msg("http server shutdown error")
+		a.log.LogAttrs(ctx, logger.ErrorLevel, "http server shutdown error",
+			logger.String("error", err.Error()),
+		)
 	}
 
-	// Click worker
 	a.clickWorker.Shutdown(ctx)
 
-	// cache
 	if a.redisCache != nil {
 		if err := a.redisCache.Close(ctx); err != nil {
-			zlog.Logger.Error().Err(err).Msg("failed to close Redis")
+			a.log.LogAttrs(ctx, logger.ErrorLevel, "failed to close Redis",
+				logger.String("error", err.Error()),
+			)
 		}
 	}
 
-	// db
 	if a.db != nil {
 		if err := a.db.Master.Close(); err != nil {
-			zlog.Logger.Error().Err(err).Msg("failed to close master DB")
+			a.log.LogAttrs(ctx, logger.ErrorLevel, "failed to close master DB",
+				logger.String("error", err.Error()),
+			)
 		}
 		for i, slave := range a.db.Slaves {
 			if err := slave.Close(); err != nil {
-				zlog.Logger.Error().Err(err).Int("slave_index", i).Msg("failed to close slave DB")
+				a.log.LogAttrs(ctx, logger.ErrorLevel, "failed to close slave DB",
+					logger.String("error", err.Error()),
+					logger.Int("slave_index", i),
+				)
 			}
 		}
 	}
 
-	zlog.Logger.Info().Msg("application stopped")
+	a.log.Info("application stopped")
 }
 
 // runMigrations применяет миграции через goose.
-// Использует отдельное соединение, которое закрывается после.
-func runMigrations(dsn string) error {
+func runMigrations(dsn string, log logger.Logger) error {
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
 		return fmt.Errorf("open db for migrations: %w", err)
@@ -152,6 +180,6 @@ func runMigrations(dsn string) error {
 		return fmt.Errorf("goose up: %w", err)
 	}
 
-	zlog.Logger.Info().Msg("migrations applied successfully")
+	log.Info("migrations applied successfully")
 	return nil
 }
