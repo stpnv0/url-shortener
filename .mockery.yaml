@@ -1,0 +1,24 @@
+packages:
+  github.com/stpnv0/Shortener/internal/service:
+    config:
+      dir: "{{.InterfaceDir}}/mocks"
+      template: testify
+      pkgname: mocks
+      filename: "mocks.go"
+    interfaces:
+      LinkRepository:
+      LinkCache:
+      ClickRepository:
+      LinkResolver:
+      ClickSaver:
+  github.com/stpnv0/Shortener/internal/handler:
+    config:
+      dir: "{{.InterfaceDir}}/mocks"
+      template: testify
+      pkgname: mocks
+      filename: "mocks.go"
+    interfaces:
+      LinkShortener:
+      LinkRedirector:
+      ClickRecorder:
+      AnalyticsProvider:
