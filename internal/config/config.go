@@ -1,20 +1,23 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"time"
 
+	"github.com/joho/godotenv"
 	cleanenvport "github.com/wb-go/wbf/config/cleanenv-port"
 	"github.com/wb-go/wbf/logger"
 )
 
 type Config struct {
-	Server   ServerConfig   `yaml:"server"`
-	Postgres PostgresConfig `yaml:"postgres"`
-	Redis    RedisConfig    `yaml:"redis"`
-	Logger   LoggerConfig   `yaml:"logger"`
-	Gin      GinConfig      `yaml:"gin"`
-	Retry    RetryConfig    `yaml:"retry"`
+	Server    ServerConfig   `yaml:"server"`
+	Postgres  PostgresConfig `yaml:"postgres"`
+	Logger    LoggerConfig   `yaml:"logger"`
+	Gin       GinConfig      `yaml:"gin"`
+	Retry     RetryConfig    `yaml:"retry"`
+	JWTSecret string         `yaml:"-" env:"JWT_SECRET" env-required:"true"`
 }
 
 type RetryConfig struct {
@@ -51,13 +54,6 @@ func (p *PostgresConfig) DSN() string {
 	)
 }
 
-type RedisConfig struct {
-	Address  string        `yaml:"address"   env:"REDIS_ADDRESS"   env-default:"localhost:6379"`
-	Password string        `yaml:"password"  env:"REDIS_PASSWORD"  env-default:""`
-	DB       int           `yaml:"db"        env:"REDIS_DB"        env-default:"0"`
-	CacheTTL time.Duration `yaml:"cache_ttl" env:"REDIS_CACHE_TTL" env-default:"2h"`
-}
-
 type LoggerConfig struct {
 	Engine string `yaml:"engine" env:"LOG_ENGINE" env-default:"slog"`
 	Level  string `yaml:"level"  env:"LOG_LEVEL"  env-default:"info"`
@@ -87,6 +83,10 @@ type GinConfig struct {
 }
 
 func MustLoad() *Config {
+	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		panic("failed to load .env: check file syntax and permissions")
+	}
+
 	var cfg Config
 	if err := cleanenvport.Load(&cfg); err != nil {
 		panic(fmt.Sprintf("failed to load config: %v", err))

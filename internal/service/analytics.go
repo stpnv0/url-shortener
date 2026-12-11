@@ -16,23 +16,22 @@ type ClickRepository interface {
 	UserAgentStats(ctx context.Context, linkID int) ([]domain.UserAgentStats, error)
 }
 
-type LinkResolver interface {
-	ResolveLink(ctx context.Context, shortCode string) (*domain.Link, error)
+type AnalyticsLinkRepository interface {
+	GetByShortCodeForOwner(ctx context.Context, userID int, code string) (*domain.Link, error)
 }
 
 type AnalyticsService struct {
 	clickRepo ClickRepository
-	linkSvc   LinkResolver
+	linkRepo  AnalyticsLinkRepository
 }
 
-func NewAnalyticsService(clickRepo ClickRepository, linkSvc LinkResolver) *AnalyticsService {
+func NewAnalyticsService(clickRepo ClickRepository, linkRepo AnalyticsLinkRepository) *AnalyticsService {
 	return &AnalyticsService{
 		clickRepo: clickRepo,
-		linkSvc:   linkSvc,
+		linkRepo:  linkRepo,
 	}
 }
 
-// RecordClick stores the transition event asynchronously
 func (s *AnalyticsService) RecordClick(ctx context.Context, linkID int, userAgent, ipAddress string) error {
 	if err := s.clickRepo.Record(ctx, linkID, userAgent, ipAddress); err != nil {
 		return fmt.Errorf("recording click: %w", err)
@@ -40,9 +39,8 @@ func (s *AnalyticsService) RecordClick(ctx context.Context, linkID int, userAgen
 	return nil
 }
 
-// GetAnalytics возвращает аналитику для указанного короткого кода
-func (s *AnalyticsService) GetAnalytics(ctx context.Context, shortCode string) (*domain.AnalyticsReport, error) {
-	link, err := s.linkSvc.ResolveLink(ctx, shortCode)
+func (s *AnalyticsService) GetAnalytics(ctx context.Context, userID int, shortCode string) (*domain.AnalyticsReport, error) {
+	link, err := s.linkRepo.GetByShortCodeForOwner(ctx, userID, shortCode)
 	if err != nil {
 		return nil, err
 	}

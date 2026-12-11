@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -48,7 +49,7 @@ func (r *ClickRepository) CountByLinkID(ctx context.Context, linkID int) (int, e
 }
 
 // DailyStats returns the number of clicks grouped by days (up to the last 30 days)
-func (r *ClickRepository) DailyStats(ctx context.Context, linkID int) ([]domain.DailyStats, error) {
+func (r *ClickRepository) DailyStats(ctx context.Context, linkID int) (res []domain.DailyStats, err error) {
 	query := `SELECT DATE_TRUNC('day', clicked_at)::date AS day, COUNT(*) AS cnt
 			  FROM clicks
 			  WHERE link_id=$1
@@ -60,9 +61,13 @@ func (r *ClickRepository) DailyStats(ctx context.Context, linkID int) ([]domain.
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 
-	res := make([]domain.DailyStats, 0, 30)
+	res = make([]domain.DailyStats, 0, 30)
 	for rows.Next() {
 		var s domain.DailyStats
 		var t time.Time
@@ -77,7 +82,7 @@ func (r *ClickRepository) DailyStats(ctx context.Context, linkID int) ([]domain.
 }
 
 // MonthlyStats returns the number of clicks grouped by month (up to the last 12 months)
-func (r *ClickRepository) MonthlyStats(ctx context.Context, linkID int) ([]domain.MonthlyStats, error) {
+func (r *ClickRepository) MonthlyStats(ctx context.Context, linkID int) (res []domain.MonthlyStats, err error) {
 	query := `
 		SELECT DATE_TRUNC('month', clicked_at)::date AS month, COUNT(*) AS cnt
 		FROM clicks
@@ -90,9 +95,13 @@ func (r *ClickRepository) MonthlyStats(ctx context.Context, linkID int) ([]domai
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 
-	res := make([]domain.MonthlyStats, 0, 12)
+	res = make([]domain.MonthlyStats, 0, 12)
 	for rows.Next() {
 		var s domain.MonthlyStats
 		var t time.Time
@@ -106,7 +115,7 @@ func (r *ClickRepository) MonthlyStats(ctx context.Context, linkID int) ([]domai
 }
 
 // UserAgentStats returns the number of clicks grouped by User-Agent (top 20)
-func (r *ClickRepository) UserAgentStats(ctx context.Context, linkID int) ([]domain.UserAgentStats, error) {
+func (r *ClickRepository) UserAgentStats(ctx context.Context, linkID int) (res []domain.UserAgentStats, err error) {
 	query := `
 		SELECT user_agent, COUNT(*) AS cnt
 		FROM clicks
@@ -119,9 +128,13 @@ func (r *ClickRepository) UserAgentStats(ctx context.Context, linkID int) ([]dom
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 
-	res := make([]domain.UserAgentStats, 0, 20)
+	res = make([]domain.UserAgentStats, 0, 20)
 	for rows.Next() {
 		var s domain.UserAgentStats
 		if err = rows.Scan(&s.UserAgent, &s.Count); err != nil {

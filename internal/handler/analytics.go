@@ -12,7 +12,7 @@ import (
 )
 
 type AnalyticsProvider interface {
-	GetAnalytics(ctx context.Context, shortCode string) (*domain.AnalyticsReport, error)
+	GetAnalytics(ctx context.Context, userID int, shortCode string) (*domain.AnalyticsReport, error)
 }
 
 type AnalyticsHandler struct {
@@ -24,7 +24,6 @@ func NewAnalyticsHandler(provider AnalyticsProvider, log logger.Logger) *Analyti
 	return &AnalyticsHandler{provider: provider, log: log}
 }
 
-// GetAnalytics - GET /analytics/:short_url — returns click statistics
 func (h *AnalyticsHandler) GetAnalytics(c *ginext.Context) {
 	shortCode := c.Param("short_url")
 	if shortCode == "" {
@@ -32,7 +31,7 @@ func (h *AnalyticsHandler) GetAnalytics(c *ginext.Context) {
 		return
 	}
 
-	analytics, err := h.provider.GetAnalytics(c.Request.Context(), shortCode)
+	analytics, err := h.provider.GetAnalytics(c.Request.Context(), currentUserID(c), shortCode)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			c.JSON(http.StatusNotFound, ginext.H{"error": "short link not found"})
@@ -40,7 +39,6 @@ func (h *AnalyticsHandler) GetAnalytics(c *ginext.Context) {
 		}
 		h.log.LogAttrs(c.Request.Context(), logger.ErrorLevel, "failed to get analytics",
 			logger.String("error", err.Error()),
-			logger.String("short_code", shortCode),
 		)
 		c.JSON(http.StatusInternalServerError, ginext.H{"error": "internal server error"})
 		return

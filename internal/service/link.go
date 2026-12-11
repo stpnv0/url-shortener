@@ -9,126 +9,97 @@ import (
 	"github.com/stpnv0/Shortener/internal/domain"
 	"github.com/stpnv0/Shortener/internal/shortgen"
 	"github.com/stpnv0/Shortener/internal/validator"
-	"github.com/wb-go/wbf/logger"
 )
 
 const maxGenAttempts = 10
 
-type LinkRepository interface {
-	Create(ctx context.Context, shortCode, originalURL string, isCustom bool) (*domain.Link, error)
-	GetByShortCode(ctx context.Context, shortCode string) (*domain.Link, error)
-}
+type (
+	LinkRepository interface {
+		Create(ctx context.Context, userID int, folderID *int, code, url string, isCustom bool) (*domain.Link, error)
+		GetByShortCode(ctx context.Context, code string) (*domain.Link, error)
+		GetByID(ctx context.Context, userID, id int) (*domain.Link, error)
+		List(ctx context.Context, userID int, folderID *int, limit, offset int) ([]domain.Link, error)
+		Update(ctx context.Context, userID, id int, input domain.UpdateLink) (*domain.Link, error)
+		Delete(ctx context.Context, userID, id int) error
+	}
 
-type LinkCache interface {
-	Get(ctx context.Context, key string) (*domain.Link, error)
-	Delete(ctx context.Context, key string) error
-	Set(ctx context.Context, key string, value *domain.Link) error
-}
+	LinkService struct {
+		linkRepo LinkRepository
+		baseURL  string
+	}
+)
 
-type LinkService struct {
-	linkRepo LinkRepository
-	cache    LinkCache
-	baseURL  string
-	log      logger.Logger
-}
-
-func NewLinkService(
-	linkRepo LinkRepository,
-	cache LinkCache,
-	baseURL string,
-	log logger.Logger,
-) *LinkService {
+func NewLinkService(repo LinkRepository, baseURL string) *LinkService {
 	return &LinkService{
-		linkRepo: linkRepo,
-		cache:    cache,
-		baseURL:  baseURL,
-		log:      log,
+		linkRepo: repo,
+		baseURL:  strings.TrimRight(baseURL, "/"),
 	}
 }
 
-func (s *LinkService) CreateLink(ctx context.Context, rawURL, alias string) (string, string, error) {
-	rawURL = strings.TrimSpace(rawURL)
-
-	if err := validator.Validate(rawURL); err != nil {
-		return "", "", err
+func (s *LinkService) CreateLink(ctx context.Context, userID int, target, alias string, folderID *int) (*domain.Link, error) {
+	if folderID != nil && *folderID <= 0 {
+		return nil, domain.ErrInvalidInput
 	}
-
-	if alias != "" {
-		if err := shortgen.ValidateCustomAlias(alias); err != nil {
-			return "", "", err
-		}
-
-		link, err := s.linkRepo.Create(ctx, alias, rawURL, true)
-		if err != nil {
-			return "", "", err // domain.ErrDuplicate пробрасывается из репозитория
-		}
-
-		s.cacheSet(ctx, alias, link)
-		return s.shortURL(link.ShortCode), link.ShortCode, nil
-	}
-
-	for i := 0; i < maxGenAttempts; i++ {
-		code, err := shortgen.Generate()
-		if err != nil {
-			return "", "", fmt.Errorf("generating short code: %w", err)
-		}
-
-		link, err := s.linkRepo.Create(ctx, code, rawURL, false)
-		if err != nil {
-			if errors.Is(err, domain.ErrDuplicate) {
-				continue // коллизия
-			}
-			return "", "", fmt.Errorf("save link: %w", err)
-		}
-
-		s.cacheSet(ctx, code, link)
-		return s.shortURL(link.ShortCode), link.ShortCode, nil
-	}
-
-	return "", "", domain.ErrFailedGenerate
-}
-
-// ResolveLink разрешает короткий код в полную модель Link.
-func (s *LinkService) ResolveLink(ctx context.Context, shortCode string) (*domain.Link, error) {
-	cached, err := s.cache.Get(ctx, shortCode)
-	if err != nil {
-		if !errors.Is(err, domain.ErrCacheMiss) {
-			s.log.LogAttrs(ctx, logger.WarnLevel, "redis error, falling back to DB",
-				logger.String("error", err.Error()),
-				logger.String("short_code", shortCode),
-			)
-		}
-	}
-	if cached != nil {
-		s.log.LogAttrs(ctx, logger.DebugLevel, "cache hit",
-			logger.String("short_code", shortCode),
-		)
-		return cached, nil
-	}
-
-	s.log.LogAttrs(ctx, logger.DebugLevel, "cache miss, querying DB",
-		logger.String("short_code", shortCode),
-	)
-	link, err := s.linkRepo.GetByShortCode(ctx, shortCode)
-	if err != nil {
+	if err := validator.Validate(target); err != nil {
 		return nil, err
 	}
-
-	s.cacheSet(ctx, shortCode, link)
-
-	return link, nil
-}
-
-// cacheSet — обертка для кэширования с логированием ошибок
-func (s *LinkService) cacheSet(ctx context.Context, shortCode string, link *domain.Link) {
-	if err := s.cache.Set(ctx, shortCode, link); err != nil {
-		s.log.LogAttrs(ctx, logger.WarnLevel, "failed to cache link",
-			logger.String("error", err.Error()),
-			logger.String("short_code", shortCode),
-		)
+	if alias != "" {
+		if err := shortgen.ValidateCustomAlias(alias); err != nil {
+			return nil, err
+		}
+		return s.linkRepo.Create(ctx, userID, folderID, alias, target, true)
 	}
+	for range maxGenAttempts {
+		code, err := shortgen.Generate()
+		if err != nil {
+			return nil, fmt.Errorf("generating short code: %w", err)
+		}
+		link, err := s.linkRepo.Create(ctx, userID, folderID, code, target, false)
+		if errors.Is(err, domain.ErrDuplicate) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("save link: %w", err)
+		}
+		return link, nil
+	}
+	return nil, domain.ErrFailedGenerate
 }
 
-func (s *LinkService) shortURL(code string) string {
+func (s *LinkService) GetLink(ctx context.Context, userID, id int) (*domain.Link, error) {
+	return s.linkRepo.GetByID(ctx, userID, id)
+}
+
+func (s *LinkService) ListLinks(ctx context.Context, userID int, folderID *int, limit, offset int) ([]domain.Link, error) {
+	return s.linkRepo.List(ctx, userID, folderID, limit, offset)
+}
+
+func (s *LinkService) UpdateLink(ctx context.Context, userID, id int, input domain.UpdateLink) (*domain.Link, error) {
+	if input.ClearFolder && input.FolderID != nil {
+		return nil, domain.ErrInvalidInput
+	}
+	if input.OriginalURL == nil && input.FolderID == nil && !input.ClearFolder && input.IsActive == nil {
+		return nil, domain.ErrInvalidInput
+	}
+	if input.OriginalURL != nil {
+		if err := validator.Validate(*input.OriginalURL); err != nil {
+			return nil, err
+		}
+	}
+	if input.FolderID != nil && *input.FolderID <= 0 {
+		return nil, domain.ErrInvalidInput
+	}
+	return s.linkRepo.Update(ctx, userID, id, input)
+}
+
+func (s *LinkService) DeleteLink(ctx context.Context, userID, id int) error {
+	return s.linkRepo.Delete(ctx, userID, id)
+}
+
+func (s *LinkService) ShortURL(code string) string {
 	return fmt.Sprintf("%s/s/%s", s.baseURL, code)
+}
+
+func (s *LinkService) ResolveLink(ctx context.Context, code string) (*domain.Link, error) {
+	return s.linkRepo.GetByShortCode(ctx, code)
 }

@@ -10,55 +10,58 @@ import (
 	"github.com/stpnv0/Shortener/internal/service/mocks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
+
+type analyticsLinkRepositoryFunc func(context.Context, int, string) (*domain.Link, error)
+
+func (f analyticsLinkRepositoryFunc) GetByShortCodeForOwner(ctx context.Context, userID int, code string) (*domain.Link, error) {
+	return f(ctx, userID, code)
+}
 
 func TestRecordClick_Success(t *testing.T) {
 	clickRepo := mocks.NewMockClickRepository(t)
-	linkSvc := mocks.NewMockLinkResolver(t)
-
-	svc := NewAnalyticsService(clickRepo, linkSvc)
+	svc := NewAnalyticsService(clickRepo, nil)
 
 	clickRepo.EXPECT().
 		Record(mock.Anything, 1, "Mozilla/5.0", "127.0.0.1").
 		Return(nil)
 
-	err := svc.RecordClick(context.Background(), 1, "Mozilla/5.0", "127.0.0.1")
+	err := svc.RecordClick(t.Context(), 1, "Mozilla/5.0", "127.0.0.1")
 
 	assert.NoError(t, err)
 }
 
 func TestRecordClick_Error(t *testing.T) {
 	clickRepo := mocks.NewMockClickRepository(t)
-	linkSvc := mocks.NewMockLinkResolver(t)
-
-	svc := NewAnalyticsService(clickRepo, linkSvc)
+	svc := NewAnalyticsService(clickRepo, nil)
 
 	clickRepo.EXPECT().
 		Record(mock.Anything, 1, "Mozilla/5.0", "127.0.0.1").
 		Return(errors.New("db error"))
 
-	err := svc.RecordClick(context.Background(), 1, "Mozilla/5.0", "127.0.0.1")
+	err := svc.RecordClick(t.Context(), 1, "Mozilla/5.0", "127.0.0.1")
 
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "recording click")
+	assert.ErrorContains(t, err, "recording click")
 }
 
 func TestGetAnalytics_Success(t *testing.T) {
 	clickRepo := mocks.NewMockClickRepository(t)
-	linkSvc := mocks.NewMockLinkResolver(t)
-
-	svc := NewAnalyticsService(clickRepo, linkSvc)
-
+	ownerID := 7
 	link := &domain.Link{
 		ID:          1,
+		UserID:      ownerID,
 		ShortCode:   "abc1234",
 		OriginalURL: "https://example.com",
 		CreatedAt:   time.Now(),
 	}
-
-	linkSvc.EXPECT().
-		ResolveLink(mock.Anything, "abc1234").
-		Return(link, nil)
+	linkRepo := analyticsLinkRepositoryFunc(func(ctx context.Context, userID int, code string) (*domain.Link, error) {
+		assert.Equal(t, t.Context(), ctx)
+		assert.Equal(t, ownerID, userID)
+		assert.Equal(t, link.ShortCode, code)
+		return link, nil
+	})
+	svc := NewAnalyticsService(clickRepo, linkRepo)
 
 	clickRepo.EXPECT().
 		CountByLinkID(mock.Anything, 1).
@@ -76,9 +79,10 @@ func TestGetAnalytics_Success(t *testing.T) {
 		UserAgentStats(mock.Anything, 1).
 		Return([]domain.UserAgentStats{{UserAgent: "Mozilla/5.0", Count: 30}}, nil)
 
-	report, err := svc.GetAnalytics(context.Background(), "abc1234")
+	report, err := svc.GetAnalytics(t.Context(), ownerID, link.ShortCode)
 
-	assert.NoError(t, err)
+	require.NoError(t, err)
+	require.NotNil(t, report)
 	assert.Equal(t, 42, report.TotalClicks)
 	assert.Equal(t, *link, report.Link)
 	assert.Len(t, report.Daily, 1)
@@ -87,52 +91,42 @@ func TestGetAnalytics_Success(t *testing.T) {
 }
 
 func TestGetAnalytics_LinkNotFound(t *testing.T) {
-	clickRepo := mocks.NewMockClickRepository(t)
-	linkSvc := mocks.NewMockLinkResolver(t)
+	linkRepo := analyticsLinkRepositoryFunc(func(context.Context, int, string) (*domain.Link, error) {
+		return nil, domain.ErrNotFound
+	})
 
-	svc := NewAnalyticsService(clickRepo, linkSvc)
-
-	linkSvc.EXPECT().
-		ResolveLink(mock.Anything, "missing").
-		Return(nil, domain.ErrNotFound)
-
-	_, err := svc.GetAnalytics(context.Background(), "missing")
-
+	_, err := NewAnalyticsService(mocks.NewMockClickRepository(t), linkRepo).GetAnalytics(t.Context(), 7, "missing")
 	assert.ErrorIs(t, err, domain.ErrNotFound)
 }
 
 func TestGetAnalytics_StatsError(t *testing.T) {
 	clickRepo := mocks.NewMockClickRepository(t)
-	linkSvc := mocks.NewMockLinkResolver(t)
+	ownerID := 7
+	linkRepo := analyticsLinkRepositoryFunc(func(context.Context, int, string) (*domain.Link, error) {
+		return &domain.Link{ID: 1, UserID: ownerID, ShortCode: "abc1234"}, nil
+	})
+	svc := NewAnalyticsService(clickRepo, linkRepo)
 
-	svc := NewAnalyticsService(clickRepo, linkSvc)
-
-	link := &domain.Link{ID: 1, ShortCode: "abc1234"}
-
-	linkSvc.EXPECT().
-		ResolveLink(mock.Anything, "abc1234").
-		Return(link, nil)
-
+	dbErr := errors.New("db error")
 	clickRepo.EXPECT().
 		CountByLinkID(mock.Anything, 1).
-		Return(0, errors.New("db error"))
+		Return(0, dbErr)
 
-	// Other stats may or may not be called depending on goroutine ordering,
-	// so we use Maybe() for them.
 	clickRepo.EXPECT().
 		DailyStats(mock.Anything, 1).
-		Return(nil, nil).Maybe()
+		Return(nil, nil)
 
 	clickRepo.EXPECT().
 		MonthlyStats(mock.Anything, 1).
-		Return(nil, nil).Maybe()
+		Return(nil, nil)
 
 	clickRepo.EXPECT().
 		UserAgentStats(mock.Anything, 1).
-		Return(nil, nil).Maybe()
+		Return(nil, nil)
 
-	_, err := svc.GetAnalytics(context.Background(), "abc1234")
+	report, err := svc.GetAnalytics(t.Context(), ownerID, "abc1234")
 
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "fetching analytics")
+	assert.ErrorIs(t, err, dbErr)
+	assert.ErrorContains(t, err, "fetching analytics")
+	assert.Nil(t, report)
 }

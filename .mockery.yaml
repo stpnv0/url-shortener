@@ -6,10 +6,7 @@ packages:
       pkgname: mocks
       filename: "mocks.go"
     interfaces:
-      LinkRepository:
-      LinkCache:
       ClickRepository:
-      LinkResolver:
       ClickSaver:
   github.com/stpnv0/Shortener/internal/handler:
     config:
@@ -18,7 +15,5 @@ packages:
       pkgname: mocks
       filename: "mocks.go"
     interfaces:
-      LinkShortener:
       LinkRedirector:
       ClickRecorder:
-      AnalyticsProvider:

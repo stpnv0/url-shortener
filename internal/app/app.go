@@ -6,13 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	_ "github.com/lib/pq"
 	"github.com/pressly/goose/v3"
 
-	"github.com/stpnv0/Shortener/internal/cache"
+	"github.com/stpnv0/Shortener/internal/auth"
 	"github.com/stpnv0/Shortener/internal/config"
 	"github.com/stpnv0/Shortener/internal/handler"
+	"github.com/stpnv0/Shortener/internal/middleware"
 	"github.com/stpnv0/Shortener/internal/repository"
 	"github.com/stpnv0/Shortener/internal/router"
 	"github.com/stpnv0/Shortener/internal/service"
@@ -31,7 +33,6 @@ type App struct {
 	log         logger.Logger
 	httpServer  *http.Server
 	db          *dbpg.DB
-	redisCache  *cache.RedisCache
 	clickWorker *service.ClickWorker
 }
 
@@ -44,6 +45,11 @@ func New(cfg *config.Config) (*App, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("init logger: %w", err)
+	}
+
+	tokens, err := auth.NewTokenManager(cfg.JWTSecret, 24*time.Hour, "shortener")
+	if err != nil {
+		return nil, fmt.Errorf("configure JWT_SECRET: %w", err)
 	}
 
 	dsn := cfg.Postgres.DSN()
@@ -74,38 +80,28 @@ func New(cfg *config.Config) (*App, error) {
 		Backoff:  cfg.Retry.Backoff,
 	}
 
-	redisCache := cache.NewCache(
-		cfg.Redis.Address,
-		cfg.Redis.Password,
-		cfg.Redis.DB,
-		cfg.Redis.CacheTTL,
-		retryStrategy,
-	)
-	if err = redisCache.Ping(context.Background()); err != nil {
-		log.LogAttrs(context.Background(), logger.WarnLevel,
-			"redis is unreachable — caching disabled until reconnect",
-			logger.String("error", err.Error()),
-		)
-	}
-
-	linkRepo := repository.NewLinkRepository(db, retryStrategy)
+	linkRepo := repository.NewLinkRepository(db)
 	clickRepo := repository.NewClickRepository(db, retryStrategy)
 
-	linkSvc := service.NewLinkService(linkRepo, redisCache, cfg.Server.BaseURL, log)
-	analyticsSvc := service.NewAnalyticsService(clickRepo, linkSvc)
+	linkSvc := service.NewLinkService(linkRepo, cfg.Server.BaseURL)
+	analyticsSvc := service.NewAnalyticsService(clickRepo, linkRepo)
 
 	clickWorker := service.NewClickWorker(analyticsSvc, clickWorkerBuffer, clickWorkerCount, log)
 
-	linkHandler := handler.NewLinkHandler(linkSvc, log)
-	redirectHandler := handler.NewRedirectHandler(linkSvc, clickWorker, log)
-	analyticsHandler := handler.NewAnalyticsHandler(analyticsSvc, log)
-
-	r := router.InitRouter(cfg.Gin.Mode, linkHandler, redirectHandler, analyticsHandler)
+	userSvc := service.NewUserService(repository.NewUserRepository(db), tokens)
+	folderSvc := service.NewFolderService(repository.NewFolderRepository(db))
+	r := router.InitRouter(cfg.Gin.Mode,
+		handler.NewUserHandler(userSvc, log),
+		handler.NewFolderHandler(folderSvc, log),
+		handler.NewLinkHandler(linkSvc, log),
+		handler.NewAnalyticsHandler(analyticsSvc, log),
+		handler.NewRedirectHandler(linkSvc, clickWorker, log),
+		middleware.Auth(userSvc), middleware.RequestID(), middleware.RequestLogger(log),
+	)
 
 	return &App{
 		log:         log,
 		db:          db,
-		redisCache:  redisCache,
 		clickWorker: clickWorker,
 		httpServer: &http.Server{
 			Addr:         ":" + cfg.Server.Port,
@@ -141,14 +137,6 @@ func (a *App) Shutdown(ctx context.Context) {
 
 	a.clickWorker.Shutdown(ctx)
 
-	if a.redisCache != nil {
-		if err := a.redisCache.Close(ctx); err != nil {
-			a.log.LogAttrs(ctx, logger.ErrorLevel, "failed to close Redis",
-				logger.String("error", err.Error()),
-			)
-		}
-	}
-
 	if a.db != nil {
 		if err := a.db.Master.Close(); err != nil {
 			a.log.LogAttrs(ctx, logger.ErrorLevel, "failed to close master DB",
@@ -169,12 +157,16 @@ func (a *App) Shutdown(ctx context.Context) {
 }
 
 // runMigrations применяет миграции через goose.
-func runMigrations(dsn string, log logger.Logger) error {
+func runMigrations(dsn string, log logger.Logger) (err error) {
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
 		return fmt.Errorf("open db for migrations: %w", err)
 	}
-	defer db.Close()
+	defer func() {
+		if closeErr := db.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close db for migrations: %w", closeErr))
+		}
+	}()
 
 	if err = goose.Up(db, migrationsDir); err != nil {
 		return fmt.Errorf("goose up: %w", err)

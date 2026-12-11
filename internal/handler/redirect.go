@@ -41,24 +41,14 @@ func (h *RedirectHandler) Redirect(c *ginext.Context) {
 	}
 
 	ctx := c.Request.Context()
-
-	h.log.LogAttrs(ctx, logger.DebugLevel, "redirect request received",
-		logger.String("short_code", shortCode),
-		logger.String("ip", c.ClientIP()),
-	)
-
 	link, err := h.redirector.ResolveLink(ctx, shortCode)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
-			h.log.LogAttrs(ctx, logger.InfoLevel, "link not found",
-				logger.String("short_code", shortCode),
-			)
 			c.JSON(http.StatusNotFound, ginext.H{"error": "short link not found"})
 			return
 		}
 		h.log.LogAttrs(ctx, logger.ErrorLevel, "failed to resolve link",
 			logger.String("error", err.Error()),
-			logger.String("short_code", shortCode),
 		)
 		c.JSON(http.StatusInternalServerError, ginext.H{"error": "internal server error"})
 		return
