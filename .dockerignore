@@ -1,6 +1,8 @@
 .git
 .idea
 .gitignore
+.env
+bin/
 .dockerignore
 README.md
 Dockerfile
