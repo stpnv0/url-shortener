@@ -13,10 +13,10 @@ func Validate(raw string) error {
 		return fmt.Errorf("%w: %s", domain.ErrInvalidURL, err.Error())
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("%w: %v", domain.ErrInvalidURL, domain.ErrMustUseHTTP)
+		return fmt.Errorf("%w: %w", domain.ErrInvalidURL, domain.ErrMustUseHTTP)
 	}
 	if u.Host == "" {
-		return fmt.Errorf("%w: %v", domain.ErrInvalidURL, domain.ErrMustContainHost)
+		return fmt.Errorf("%w: %w", domain.ErrInvalidURL, domain.ErrMustContainHost)
 	}
 	return nil
 }

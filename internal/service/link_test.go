@@ -138,17 +138,20 @@ func newLinkRepoMock(t *testing.T) *linkRepoMock {
 }
 
 func (r *linkRepoMock) Create(ctx context.Context, userID int, folderID *int, code, target string, custom bool) (*domain.Link, error) {
-	args := r.Called(ctx, userID, folderID, code, target, custom)
-	if err := args.Error(1); err != nil {
-		return nil, err
-	}
-	return args.Get(0).(*domain.Link), nil
+	return linkMockResult(r.Called(ctx, userID, folderID, code, target, custom))
 }
 
 func (r *linkRepoMock) GetByShortCode(ctx context.Context, code string) (*domain.Link, error) {
-	args := r.Called(ctx, code)
+	return linkMockResult(r.Called(ctx, code))
+}
+
+func linkMockResult(args mock.Arguments) (*domain.Link, error) {
 	if err := args.Error(1); err != nil {
 		return nil, err
 	}
-	return args.Get(0).(*domain.Link), nil
+	link, ok := args.Get(0).(*domain.Link)
+	if !ok {
+		panic("linkRepoMock: expected *domain.Link result")
+	}
+	return link, nil
 }
