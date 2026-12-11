@@ -36,7 +36,7 @@ func TestRedirect_Success(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/s/abc1234", nil)
+	c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/s/abc1234", nil)
 	c.Params = gin.Params{{Key: "short_url", Value: "abc1234"}}
 
 	h.Redirect(c)
@@ -57,7 +57,7 @@ func TestRedirect_NotFound(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/s/missing", nil)
+	c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/s/missing", nil)
 	c.Params = gin.Params{{Key: "short_url", Value: "missing"}}
 
 	h.Redirect(c)
@@ -77,7 +77,7 @@ func TestRedirect_EmptyShortCode(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/s/", nil)
+	c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/s/", nil)
 	c.Params = gin.Params{{Key: "short_url", Value: ""}}
 
 	h.Redirect(c)
@@ -97,7 +97,7 @@ func TestRedirect_InternalError(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/s/abc1234", nil)
+	c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/s/abc1234", nil)
 	c.Params = gin.Params{{Key: "short_url", Value: "abc1234"}}
 
 	h.Redirect(c)
