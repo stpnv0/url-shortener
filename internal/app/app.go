@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
 	_ "github.com/lib/pq"
 	"github.com/pressly/goose/v3"
@@ -47,7 +46,7 @@ func New(cfg *config.Config) (*App, error) {
 		return nil, fmt.Errorf("init logger: %w", err)
 	}
 
-	tokens, err := auth.NewTokenManager(cfg.JWTSecret, 24*time.Hour, "shortener")
+	tokens, err := auth.NewTokenManager(cfg.Auth.Secret, cfg.Auth.TTL, cfg.Auth.Issuer)
 	if err != nil {
 		return nil, fmt.Errorf("configure JWT_SECRET: %w", err)
 	}

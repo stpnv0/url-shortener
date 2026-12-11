@@ -3,60 +3,73 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
+	"strconv"
 	"time"
 
+	"github.com/ilyakaznacheev/cleanenv"
 	"github.com/joho/godotenv"
-	cleanenvport "github.com/wb-go/wbf/config/cleanenv-port"
 	"github.com/wb-go/wbf/logger"
 )
 
 type Config struct {
-	Server    ServerConfig   `yaml:"server"`
-	Postgres  PostgresConfig `yaml:"postgres"`
-	Logger    LoggerConfig   `yaml:"logger"`
-	Gin       GinConfig      `yaml:"gin"`
-	Retry     RetryConfig    `yaml:"retry"`
-	JWTSecret string         `yaml:"-" env:"JWT_SECRET" env-required:"true"`
+	Server   ServerConfig
+	Postgres PostgresConfig
+	Logger   LoggerConfig
+	Gin      GinConfig
+	Retry    RetryConfig
+	Auth     AuthConfig
+}
+
+type AuthConfig struct {
+	Secret string        `env:"JWT_SECRET" env-required:"true"`
+	TTL    time.Duration `env:"JWT_TTL" env-required:"true"`
+	Issuer string        `env:"JWT_ISSUER" env-required:"true"`
 }
 
 type RetryConfig struct {
-	Attempts int           `yaml:"attempts" env:"RETRY_ATTEMPTS" env-default:"3"`
-	Delay    time.Duration `yaml:"delay"    env:"RETRY_DELAY"    env-default:"500ms"`
-	Backoff  float64       `yaml:"backoff"  env:"RETRY_BACKOFF"  env-default:"2"`
+	Attempts int           `env:"RETRY_ATTEMPTS" env-required:"true"`
+	Delay    time.Duration `env:"RETRY_DELAY" env-required:"true"`
+	Backoff  float64       `env:"RETRY_BACKOFF" env-required:"true"`
 }
 
 type ServerConfig struct {
-	Port            string        `yaml:"port"             env:"SERVER_PORT"             env-default:"8080"`
-	BaseURL         string        `yaml:"base_url"         env:"SERVER_BASE_URL"         env-default:"http://localhost:8080"`
-	ReadTimeout     time.Duration `yaml:"read_timeout"     env:"SERVER_READ_TIMEOUT"     env-default:"10s"`
-	WriteTimeout    time.Duration `yaml:"write_timeout"    env:"SERVER_WRITE_TIMEOUT"    env-default:"15s"`
-	IdleTimeout     time.Duration `yaml:"idle_timeout"     env:"SERVER_IDLE_TIMEOUT"     env-default:"60s"`
-	ShutdownTimeout time.Duration `yaml:"shutdown_timeout" env:"SERVER_SHUTDOWN_TIMEOUT" env-default:"15s"`
+	Port            string        `env:"SERVER_PORT" env-required:"true"`
+	BaseURL         string        `env:"SERVER_BASE_URL" env-required:"true"`
+	ReadTimeout     time.Duration `env:"SERVER_READ_TIMEOUT" env-required:"true"`
+	WriteTimeout    time.Duration `env:"SERVER_WRITE_TIMEOUT" env-required:"true"`
+	IdleTimeout     time.Duration `env:"SERVER_IDLE_TIMEOUT" env-required:"true"`
+	ShutdownTimeout time.Duration `env:"SERVER_SHUTDOWN_TIMEOUT" env-required:"true"`
 }
 
 type PostgresConfig struct {
-	Host            string        `yaml:"host"              env:"DB_HOST"              env-default:"localhost"`
-	Port            int           `yaml:"port"              env:"DB_PORT"              env-default:"5432"`
-	User            string        `yaml:"user"              env:"DB_USER"              env-default:"shortener"`
-	Password        string        `yaml:"password"          env:"DB_PASSWORD"          env-default:"shortener"`
-	Database        string        `yaml:"database"          env:"DB_NAME"              env-default:"shortener"`
-	SSLMode         string        `yaml:"sslmode"           env:"DB_SSLMODE"           env-default:"disable"`
-	MaxOpenConns    int           `yaml:"max_open_conns"    env:"DB_MAX_OPEN_CONNS"    env-default:"25"`
-	MaxIdleConns    int           `yaml:"max_idle_conns"    env:"DB_MAX_IDLE_CONNS"    env-default:"5"`
-	ConnMaxLifetime time.Duration `yaml:"conn_max_lifetime" env:"DB_CONN_MAX_LIFETIME" env-default:"5m"`
+	Host            string        `env:"DB_HOST" env-required:"true"`
+	Port            int           `env:"DB_PORT" env-required:"true"`
+	User            string        `env:"DB_USER" env-required:"true"`
+	Password        string        `env:"DB_PASSWORD" env-required:"true"`
+	Database        string        `env:"DB_NAME" env-required:"true"`
+	SSLMode         string        `env:"DB_SSLMODE" env-required:"true"`
+	MaxOpenConns    int           `env:"DB_MAX_OPEN_CONNS" env-required:"true"`
+	MaxIdleConns    int           `env:"DB_MAX_IDLE_CONNS" env-required:"true"`
+	ConnMaxLifetime time.Duration `env:"DB_CONN_MAX_LIFETIME" env-required:"true"`
 }
 
 func (p *PostgresConfig) DSN() string {
-	return fmt.Sprintf(
-		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		p.Host, p.Port, p.User, p.Password, p.Database, p.SSLMode,
-	)
+	u := url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(p.User, p.Password),
+		Host:     net.JoinHostPort(p.Host, strconv.Itoa(p.Port)),
+		Path:     "/" + p.Database,
+		RawQuery: url.Values{"sslmode": {p.SSLMode}}.Encode(),
+	}
+	return u.String()
 }
 
 type LoggerConfig struct {
-	Engine string `yaml:"engine" env:"LOG_ENGINE" env-default:"slog"`
-	Level  string `yaml:"level"  env:"LOG_LEVEL"  env-default:"info"`
+	Engine string `env:"LOG_ENGINE" env-required:"true"`
+	Level  string `env:"LOG_LEVEL" env-required:"true"`
 }
 
 // LogLevel преобразует строковый уровень в logger.Level из wbf.
@@ -79,7 +92,7 @@ func (c LoggerConfig) LogEngine() logger.Engine {
 }
 
 type GinConfig struct {
-	Mode string `yaml:"mode" env:"GIN_MODE" env-default:"debug"`
+	Mode string `env:"GIN_MODE" env-required:"true"`
 }
 
 func MustLoad() *Config {
@@ -88,8 +101,8 @@ func MustLoad() *Config {
 	}
 
 	var cfg Config
-	if err := cleanenvport.Load(&cfg); err != nil {
-		panic(fmt.Sprintf("failed to load config: %v", err))
+	if err := cleanenv.ReadEnv(&cfg); err != nil {
+		panic(fmt.Errorf("read environment: %w", err))
 	}
 	return &cfg
 }

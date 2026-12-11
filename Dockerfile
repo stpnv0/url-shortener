@@ -15,7 +15,6 @@ RUN apk add --no-cache ca-certificates
 WORKDIR /app
 
 COPY --from=builder /app/shortener .
-COPY --from=builder /app/config.yaml .
 COPY --from=builder /app/migrations ./migrations
 COPY --from=builder /app/web ./web
 
